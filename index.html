@@ -38,7 +38,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <body>
 <header class="top">
   <div class="t">تحدي الإتقان · الدلالة على الخير</div>
-  <div class="meta"><span class="pill" id="step">مرحبًا</span><span class="pill" id="net" title="حالة الاتصال">—</span><span class="pill" id="clock">٣:٠٠</span><button class="ghost hidden" id="timerBtn" type="button">المؤقت</button></div>
+  <div class="meta"><span class="pill" id="step">مرحبًا</span><span class="pill" id="net" title="حالة الاتصال">—</span><span class="pill" id="clock">٣:٠٠</span><button class="ghost hidden" id="timerBtn" type="button">المؤقت</button><button class="ghost hidden" id="endBtn" type="button" style="background:rgba(224,122,95,.75)">✕ إنهاء الجولة</button></div>
 </header>
 
 <style>
@@ -65,6 +65,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
         <button class="choice" id="joinBtn" type="button"><span class="ic">٤</span><div><b>دخول مجموعة</b><span>من جهاز المجموعة (iPad أو جوال) برمز الجلسة.</span></div></button>
         <button class="choice" id="screenBtn" type="button"><span class="ic">أ</span><div><b>وضع الشاشة فقط (دون أجهزة)</b><span>ترفع المجموعات بطاقات أ/ب/ج، وتسجلها المعلمة على الشاشة.</span></div></button>
       </div>
+      <div class="status hidden" id="resumeBox" style="margin-top:16px"><b id="resumeTxt"></b><div class="row2" style="margin-top:10px;flex-wrap:wrap;gap:10px"><button class="act" id="resumeBtn" type="button">متابعة الجولة</button><button class="sec" id="freshBtn" type="button">إلغاؤها وبدء جولة جديدة</button></div></div>
     </div>
     <div class="scene" aria-hidden="true">
       <svg viewBox="0 0 400 400"><defs>
@@ -341,16 +342,45 @@ function renderH() {
   requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll(".fill").forEach(f => f.style.width = f.dataset.w + "%")));
 }
 function renderAll() { if (!H) return; if (H.screen === "lobby") renderSlots(); else if (H.screen === "quiz") renderQ(); }
-function openHost(mode) {
-  const old = store.get(HK);
+function openHost(mode, fresh) {
+  const old = fresh ? null : store.get(HK);
   H = old && old.mode === mode && old.ans && old.ans.length === Q.length ? old : freshHost(mode);
   if (mode === "screen" && H.screen === "lobby") H.screen = "quiz";
-  saveH(); $("timerBtn").classList.remove("hidden");
+  saveH(); $("timerBtn").classList.remove("hidden"); $("endBtn").textContent = "✕ إنهاء الجولة"; $("endBtn").classList.remove("hidden");
   if (mode === "net") startPeer(); else net("دون اتصال");
   if (H.screen === "lobby") { show("lobby", "دخول المجموعات"); renderLobby(); } else if (H.screen === "harvest") renderH(); else renderQ();
 }
-$("hostBtn").onclick = () => openHost("net");
-$("screenBtn").onclick = () => openHost("screen");
+const savedRound = () => { const o = store.get(HK); return o && o.ans && o.ans.length === Q.length ? o : null; };
+function homeCheck() {
+  const o = savedRound(), box = $("resumeBox");
+  if (!o) { box.classList.add("hidden"); return; }
+  const where = o.screen === "harvest" ? "انتهت" : o.screen === "lobby" ? "في انتظار المجموعات" : "عند السؤال " + AR(o.qi + 1);
+  $("resumeTxt").textContent = "توجد جولة سابقة محفوظة على هذا الجهاز (" + (o.mode === "net" ? "رمز " + AR(o.code) : "وضع الشاشة") + "، " + where + ").";
+  box.classList.remove("hidden");
+}
+const startNew = mode => savedRound() ? ask("بدء جولة جديدة؟", "توجد جولة سابقة محفوظة على هذا الجهاز، وستُلغى. لمتابعتها اختاري «متابعة الجولة» بدلًا من ذلك.", () => openHost(mode, true)) : openHost(mode, true);
+$("hostBtn").onclick = () => startNew("net");
+$("screenBtn").onclick = () => startNew("screen");
+$("resumeBtn").onclick = () => { const o = savedRound(); if (o) openHost(o.mode); };
+$("freshBtn").onclick = () => ask("إلغاء الجولة السابقة؟", "تُحذف إجاباتها ودرجاتها من هذا الجهاز، ثم تختارين بدء جولة جديدة.", () => { try { localStorage.removeItem(HK); } catch (e) {} homeCheck(); });
+function endRound() {
+  if (H && H.mode === "net") { [0, 1, 2, 3].forEach(g => { if (H.slots[g]) hsend({ t: "ended", to: H.slots[g] }); }); }
+  setTimeout(() => { if (hch) { try { sb().removeChannel(hch); } catch (e) {} hch = null; } }, 600);
+  try { localStorage.removeItem(HK); } catch (e) {}
+  H = null; stopT(); left = 180; tick();
+  $("timerBtn").classList.add("hidden"); $("endBtn").classList.add("hidden"); net("—");
+  homeCheck(); show("home", "مرحبًا");
+}
+function leaveGroup() {
+  clearInterval(gPing); gOk = false; gState = null; gSel = null;
+  if (gch) { try { sb().removeChannel(gch); } catch (e) {} gch = null; }
+  G.code = null; store.set(GK, G); $("codeIn").value = ""; history.replaceState(null, "", base);
+  $("endBtn").classList.add("hidden"); net("—"); show("home", "مرحبًا");
+}
+$("endBtn").onclick = () => {
+  if (H) ask("إنهاء الجولة الحالية؟", "تُحذف إجابات هذه الجولة ودرجاتها، وتخرج أجهزة المجموعات منها، ثم تعودين إلى البداية لبدء جولة جديدة.", endRound);
+  else ask("الخروج من الجولة؟", "تعود هذه المجموعة إلى البداية، ويمكنها الدخول مجددًا برمز الجلسة.", leaveGroup);
+};
 
 let left = 180, tm = null;
 const tick = () => $("clock").textContent = AR(Math.floor(left / 60)) + ":" + AR(String(left % 60).padStart(2, "0"));
@@ -386,6 +416,8 @@ function gConnect() {
 $("gGo").onclick = gConnect;
 function onHostMsg(d) {
   if (d.t === "denied") { gOk = false; gStatus(d.why, true); net("غير متصل", true); show("gJoin", "دخول مجموعة"); $("gGo").disabled = false; return; }
+  if (d.t === "ended") { leaveGroup(); gStatus(""); ask("أنهت المعلمة الجولة", "شكرًا لمشاركتكن. انتظرن رمز الجولة الجديدة إن وُجدت.", () => {}); $("mNo").classList.add("hidden"); $("mYes").textContent = "حسنًا"; $("mYes").onclick = () => { $("modal").classList.add("hidden"); $("mNo").classList.remove("hidden"); $("mYes").textContent = "نعم"; }; return; }
+  $("endBtn").textContent = "خروج من الجولة"; $("endBtn").classList.remove("hidden");
   if (d.t === "welcome") { gOk = true; net("متصل ✓"); gStatus(""); $("gWho").textContent = GN[d.g]; if ($("gPlay").classList.contains("hidden")) show("gPlay", GN[d.g]); return; }
   if (d.t === "state") { gOk = true; net("متصل ✓"); if (!gState || gState.qi !== d.qi) gSel = null; gState = d; if ($("gPlay").classList.contains("hidden")) { $("gWho").textContent = GN[gPick]; show("gPlay", GN[gPick]); } renderG(); }
 }
@@ -408,6 +440,7 @@ function renderG() {
 }
 $("joinBtn").onclick = () => { show("gJoin", "دخول مجموعة"); if (G.code) $("codeIn").value = G.code; if (G.g != null) { gPick = G.g; $("gPick").children[G.g].setAttribute("aria-pressed", "true"); } gReady(); };
 
+homeCheck();
 const m = location.hash.match(/^#j=?(\d{6})$/) || location.hash.match(/^#j(\d{6})$/);
 if (m) { $("joinBtn").click(); $("codeIn").value = m[1]; if (G.code === m[1] && G.g != null) { gPick = G.g; [...$("gPick").children].forEach((x, i) => x.setAttribute("aria-pressed", i === G.g)); } gReady(); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && gPick !== null && G.code && !$("gPlay").classList.contains("hidden")) { if (gch && gch.state === "joined") gsend({ t: "hello" }); else gConnect(); } });
